@@ -54,7 +54,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
 
     <label class="booking-field">
       <span>Послуга</span>
-      <select name="service" data-service-select>
+      <select name="service" data-service-select disabled aria-busy="true">
         {initialServices.map((service) => (
           <option
             value={service.slug}
@@ -118,8 +118,8 @@ const formatPartySizeHelp = (min: number, max: number) =>
     </label>
 
     <input type="hidden" name="slot_start" data-selected-slot />
-    <button class="booking-submit" type="submit">Надіслати заявку</button>
-    <p class="booking-status" data-booking-status role="status"></p>
+    <button class="booking-submit" type="submit" data-booking-submit disabled>Надіслати заявку</button>
+    <p class="booking-status" data-booking-status role="status" aria-live="polite">Завантажуємо доступні послуги…</p>
   </form>
 
   {showSummary && (
@@ -140,6 +140,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
 
 <script>
   import { bookingServicePricing, bookingServices as fallbackServices } from "../../data/bookingServices.js";
+  import { bookingSelectionContext, canSubmitBookingSelection } from "./bookingSelection.js";
   import { isSupabaseConfigured, supabase } from "../../lib/supabaseClient";
 
   interface BookingService {
@@ -171,6 +172,12 @@ const formatPartySizeHelp = (min: number, max: number) =>
 
   const bookingWebhookUrl = import.meta.env.PUBLIC_BOOKING_WEBHOOK_URL ?? "";
   const bookingWebhookSecret = import.meta.env.PUBLIC_BOOKING_WEBHOOK_SECRET ?? "";
+  const qaSiteTestMode = import.meta.env.DEV
+    && import.meta.env.PUBLIC_NOVA_SITE_TEST_MODE === "1"
+    && window.location.hostname === "127.0.0.1";
+  const localPreviewMode = import.meta.env.DEV
+    && window.location.hostname === "127.0.0.1"
+    && !qaSiteTestMode;
   const serviceSlugAliases: Record<string, string[]> = {
     "studio-rent": ["studio-light"]
   };
@@ -252,7 +259,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
   };
 
   const notifyBookingWebhook = async (bookingPayload: Record<string, unknown>) => {
-    if (!bookingWebhookUrl) {
+    if (localPreviewMode || qaSiteTestMode || !bookingWebhookUrl) {
       return;
     }
 
@@ -284,6 +291,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
     const slotInput = root.querySelector<HTMLInputElement>("[data-selected-slot]");
     const slotList = root.querySelector<HTMLElement>("[data-slot-list]");
     const status = root.querySelector<HTMLElement>("[data-booking-status]");
+    const submitButton = root.querySelector<HTMLButtonElement>("[data-booking-submit]");
     const refreshButton = root.querySelector<HTMLButtonElement>("[data-refresh-slots]");
     const priceHint = root.querySelector<HTMLElement>("[data-booking-price]");
     const allowed = JSON.parse(root.dataset.allowedServices || "[]") as string[];
@@ -292,6 +300,47 @@ const formatPartySizeHelp = (min: number, max: number) =>
     const requestedService = new URLSearchParams(window.location.search).get("service") || "";
     const knownServiceSlugs = new Set(fallbackServices.map((service) => service.slug));
     const servicesWithoutPriceHint = new Set(["birthday-3h", "studio-rent"]);
+    let catalogReady = false;
+    let slotRequestId = 0;
+    let selectedSlotContext = "";
+
+    const getSelectionContext = () => {
+      const option = serviceSelect?.selectedOptions[0];
+      return bookingSelectionContext({
+        service: option?.value || "",
+        databaseService: option?.dataset.submitSlug || option?.value || "",
+        duration: option?.dataset.duration || "",
+        min: option?.dataset.min || "",
+        max: option?.dataset.max || "",
+        date: dateInput?.value || "",
+        partySize: partySizeInput?.value || ""
+      });
+    };
+
+    const syncSubmitAvailability = () => {
+      if (submitButton) {
+        const option = serviceSelect?.selectedOptions[0];
+        submitButton.disabled = !canSubmitBookingSelection({
+          catalogReady,
+          selectedSlotContext,
+          currentContext: getSelectionContext(),
+          serviceSlug: option?.value || "",
+          databaseServiceSlug: option?.dataset.submitSlug || option?.value || "",
+          duration: Number(option?.dataset.duration),
+          minPeople: Number(option?.dataset.min),
+          maxPeople: Number(option?.dataset.max),
+          partySize: Number(partySizeInput?.value),
+          slotStart: slotInput?.value || ""
+        });
+      }
+    };
+
+    const invalidateSelectedSlot = () => {
+      selectedSlotContext = "";
+      if (slotInput) slotInput.value = "";
+      root.querySelectorAll("[data-slot]").forEach((item) => item.classList.remove("is-selected"));
+      syncSubmitAvailability();
+    };
 
     const filterServices = (services: BookingService[]) => {
       const currentServices = services.filter((service) => knownServiceSlugs.has(service.slug));
@@ -402,11 +451,13 @@ const formatPartySizeHelp = (min: number, max: number) =>
     const getServiceLabel = (service: Pick<BookingService, "slug" | "name">) =>
       service.slug === "studio-rent" ? "Оренда студії" : service.name;
 
-    const setSelectedSlot = (button: HTMLButtonElement) => {
+    const setSelectedSlot = (button: HTMLButtonElement, context: string) => {
       root.querySelectorAll("[data-slot]").forEach((item) => item.classList.remove("is-selected"));
       button.classList.add("is-selected");
       if (slotInput) slotInput.value = button.dataset.slot || "";
+      selectedSlotContext = context;
       renderPriceHint(button.dataset.slot || "");
+      syncSubmitAvailability();
     };
 
     const shouldShowSlotCapacity = (slot: Slot) => {
@@ -416,7 +467,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
       return selectedSlug.startsWith("vr-") && totalPlaces > 1 && availablePlaces >= 0;
     };
 
-    const renderSlots = (slots: Slot[]) => {
+    const renderSlots = (slots: Slot[], context: string) => {
       if (!slotList) return;
       if (slotInput) slotInput.value = "";
       renderPriceHint("");
@@ -435,7 +486,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
       `).join("");
 
       slotList.querySelectorAll<HTMLButtonElement>("[data-slot]").forEach((button) => {
-        button.addEventListener("click", () => setSelectedSlot(button));
+          button.addEventListener("click", () => setSelectedSlot(button, context));
       });
     };
 
@@ -458,7 +509,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
       renderPriceHint(slotInput?.value || "");
     };
 
-    const populateServices = (services: BookingService[]) => {
+    const populateServices = (services: BookingService[], allowFallbackSelection = false) => {
       if (!serviceSelect) return;
       const availableServices = new Map(services.map((service) => [service.slug, service]));
       const filtered = filterServices(services);
@@ -480,8 +531,10 @@ const formatPartySizeHelp = (min: number, max: number) =>
         if (fallbackService) servicesToRender.push(fallbackService);
       };
 
-      addFallbackService(requestedService);
-      addFallbackService(defaultService);
+      if (allowFallbackSelection) {
+        addFallbackService(requestedService);
+        addFallbackService(defaultService);
+      }
 
       const preferredService = servicesToRender.some((service) => service.slug === requestedService)
         ? requestedService
@@ -514,8 +567,8 @@ const formatPartySizeHelp = (min: number, max: number) =>
           data-submit-slug="${escapeHtml(submitSlug)}"
           data-min="${escapeHtml(minPeople)}"
           data-max="${escapeHtml(maxPeople)}"
-          data-area="${escapeHtml(service.area)}"
-          data-duration="${escapeHtml(service.duration_minutes)}"
+          data-area="${escapeHtml(submitService?.area || service.area)}"
+          data-duration="${escapeHtml(submitService?.duration_minutes ?? service.duration_minutes)}"
           data-price-day="${escapeHtml(pricing.price_day)}"
           data-price-evening="${escapeHtml(pricing.price_evening)}"
           data-price-note="${escapeHtml(pricing.price_note)}"
@@ -530,46 +583,83 @@ const formatPartySizeHelp = (min: number, max: number) =>
         serviceSelect.value = preferredService;
       }
 
+      catalogReady = true;
+      serviceSelect.disabled = false;
+      serviceSelect.setAttribute("aria-busy", "false");
       syncPartyBounds();
       renderPriceHint(slotInput?.value || "");
+      syncSubmitAvailability();
     };
 
     const loadServices = async () => {
-      if (!isSupabaseConfigured || !supabase || !serviceSelect) {
-        populateServices(fallbackServices);
+      if (localPreviewMode || !isSupabaseConfigured || !supabase || !serviceSelect) {
+        populateServices(fallbackServices, true);
         setStatus("Онлайн-календар тимчасово недоступний. Можна уточнити час телефоном.", "warning");
         return;
       }
 
-      const { data, error } = await supabase
-        .from("services")
-        .select("slug,name,area,duration_minutes,min_people,max_people,sort_order")
-        .eq("active", true)
-        .order("sort_order", { ascending: true });
+      serviceSelect.disabled = true;
+      serviceSelect.setAttribute("aria-busy", "true");
+      setStatus("Завантажуємо актуальний каталог послуг…", "loading");
+
+      let data: BookingService[] | null = null;
+      let error: { message?: string } | null = null;
+      try {
+        const result = await supabase
+          .from("services")
+          .select("slug,name,area,duration_minutes,min_people,max_people,sort_order")
+          .eq("active", true)
+          .order("sort_order", { ascending: true });
+        data = result.data as BookingService[] | null;
+        error = result.error;
+      } catch (loadError) {
+        error = loadError as { message?: string };
+      }
 
       if (error || !data?.length) {
-        populateServices(fallbackServices);
-        setStatus("Показуємо локальний список послуг. Доступний час можна уточнити телефоном.", "warning");
+        catalogReady = false;
+        serviceSelect.disabled = true;
+        serviceSelect.setAttribute("aria-busy", "false");
+        slotRequestId += 1;
+        invalidateSelectedSlot();
+        if (slotList) slotList.innerHTML = "<p>Каталог послуг тимчасово недоступний. Оновіть сторінку або спробуйте пізніше.</p>";
+        setStatus("Не вдалося завантажити актуальні послуги. Бронювання тимчасово недоступне.", "error");
         return;
       }
 
-      populateServices(data as BookingService[]);
+      if (!filterServices(data).length) {
+        catalogReady = false;
+        serviceSelect.disabled = true;
+        serviceSelect.setAttribute("aria-busy", "false");
+        slotRequestId += 1;
+        invalidateSelectedSlot();
+        if (slotList) slotList.innerHTML = "<p>Актуальний каталог не містить сумісних послуг.</p>";
+        setStatus("Каталог послуг не сумісний із формою бронювання. Бронювання тимчасово недоступне.", "error");
+        return;
+      }
+
+      populateServices(data);
       setStatus("");
     };
 
     const loadSlots = async () => {
+      const requestId = ++slotRequestId;
+      invalidateSelectedSlot();
       syncPartyBounds();
-      if (slotInput) slotInput.value = "";
-      root.querySelectorAll("[data-slot]").forEach((item) => item.classList.remove("is-selected"));
 
       if (!slotList || !serviceSelect || !dateInput || !partySizeInput) return;
+      if (!catalogReady) {
+        slotList.innerHTML = "<p>Очікуємо на завантаження актуальних послуг…</p>";
+        return;
+      }
+      const requestContext = getSelectionContext();
       if (!dateInput.value) {
-        renderSlots([]);
+        renderSlots([], requestContext);
         slotList.innerHTML = "<p>Оберіть дату, щоб побачити доступний час.</p>";
         return;
       }
 
-      if (!isSupabaseConfigured || !supabase) {
+      if (localPreviewMode || !isSupabaseConfigured || !supabase) {
         slotList.innerHTML = '<p>Онлайн-календар тимчасово недоступний. Для швидкого бронювання зателефонуйте: <a href="tel:+380660097630">066 009 76 30</a>.</p>';
         setStatus("Можна уточнити час телефоном або написати в Instagram.", "warning");
         return;
@@ -577,12 +667,22 @@ const formatPartySizeHelp = (min: number, max: number) =>
 
       slotList.innerHTML = "<p>Завантажуємо слоти...</p>";
       setStatus("Перевіряємо доступний час...", "loading");
-      const { data, error } = await supabase.rpc("get_available_slots", {
-        p_service_slug: getSelectedServiceSlug(),
-        p_date: dateInput.value,
-        p_party_size: Number(partySizeInput.value),
-        p_step_minutes: 30
-      });
+      let data: Slot[] | null = null;
+      let error: { message: string } | null = null;
+      try {
+        const result = await supabase.rpc("get_available_slots", {
+          p_service_slug: getSelectedServiceSlug(),
+          p_date: dateInput.value,
+          p_party_size: Number(partySizeInput.value),
+          p_step_minutes: 30
+        });
+        data = result.data as Slot[] | null;
+        error = result.error;
+      } catch (slotError) {
+        error = slotError as { message: string };
+      }
+
+      if (requestId !== slotRequestId || requestContext !== getSelectionContext()) return;
 
       if (error) {
         slotList.innerHTML = `<p>${describeSlotError(error.message)} <a href="tel:+380660097630">066 009 76 30</a></p>`;
@@ -590,14 +690,14 @@ const formatPartySizeHelp = (min: number, max: number) =>
         return;
       }
 
-      renderSlots((data || []) as Slot[]);
+      renderSlots((data || []) as Slot[], requestContext);
       setStatus("");
     };
 
     form?.addEventListener("submit", async (event) => {
       event.preventDefault();
 
-      if (!isSupabaseConfigured || !supabase) {
+      if (localPreviewMode || !isSupabaseConfigured || !supabase) {
         setStatus("Онлайн-календар тимчасово недоступний. Зателефонуйте нам для бронювання.", "error");
         return;
       }
@@ -607,18 +707,43 @@ const formatPartySizeHelp = (min: number, max: number) =>
         return;
       }
 
+      const selectedOption = serviceSelect?.selectedOptions[0];
+      const selectionContext = getSelectionContext();
+      const serviceSlug = selectedOption?.value || "";
+      const databaseServiceSlug = selectedOption?.dataset.submitSlug || serviceSlug;
+      const duration = Number(selectedOption?.dataset.duration);
+      const minPeople = Number(selectedOption?.dataset.min);
+      const maxPeople = Number(selectedOption?.dataset.max);
+      const partySize = Number(partySizeInput?.value);
+      if (!canSubmitBookingSelection({
+        catalogReady,
+        selectedSlotContext,
+        currentContext: selectionContext,
+        serviceSlug,
+        databaseServiceSlug,
+        duration,
+        minPeople,
+        maxPeople,
+        partySize,
+        slotStart: slotInput.value
+      })) {
+        invalidateSelectedSlot();
+        setStatus("Параметри послуги змінилися. Оберіть доступний час ще раз.", "error");
+        return;
+      }
+
       const formData = new FormData(form);
       setStatus("Створюємо pending-бронювання...", "loading");
 
-      const serviceName = serviceSelect?.selectedOptions[0]?.textContent?.trim() || String(formData.get("service"));
+      const serviceName = selectedOption?.textContent?.trim() || serviceSlug;
       const bookingPayload = {
         id: "",
         service: serviceName,
-        serviceSlug: String(formData.get("service")),
-        databaseServiceSlug: getSelectedServiceSlug(),
+        serviceSlug,
+        databaseServiceSlug,
         name: String(formData.get("customer_name") || ""),
         phone: String(formData.get("customer_phone") || ""),
-        partySize: Number(formData.get("party_size")),
+        partySize,
         email: String(formData.get("customer_email") || ""),
         comment: String(formData.get("comment") || ""),
         startsAt: slotInput.value,
@@ -627,7 +752,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
       };
 
       const { data: createdBooking, error } = await supabase.rpc("create_pending_booking", {
-        p_service_slug: getSelectedServiceSlug(),
+        p_service_slug: databaseServiceSlug,
         p_start_at: slotInput.value,
         p_customer_name: bookingPayload.name,
         p_customer_phone: bookingPayload.phone,
@@ -672,7 +797,7 @@ const formatPartySizeHelp = (min: number, max: number) =>
 
     serviceSelect?.addEventListener("change", loadSlots);
     dateInput?.addEventListener("change", loadSlots);
-    partySizeInput?.addEventListener("change", loadSlots);
+    partySizeInput?.addEventListener("input", loadSlots);
     refreshButton?.addEventListener("click", loadSlots);
 
     await loadServices();
