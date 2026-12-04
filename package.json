@@ -3,12 +3,17 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "astro dev --host 127.0.0.1 --port 4323",
+    "dev:test": "node scripts/start-qa-site.mjs",
     "dev:lan": "astro dev --host 0.0.0.0 --port 4174",
     "build": "astro check && astro build",
     "preview": "astro preview --host 127.0.0.1 --port 4323",
     "check": "astro check",
+    "test:e2e": "playwright test",
     "seo:audit": "node scripts/seo-audit.mjs",
     "indexnow:dry-run": "node scripts/submit-indexnow.mjs --dry-run",
     "indexnow:submit": "node scripts/submit-indexnow.mjs --verify-live-key"
@@ -16,7 +21,10 @@
   "dependencies": {
     "@astrojs/check": "^0.9.4",
     "@supabase/supabase-js": "^2.104.1",
-    "astro": "^5.7.8",
+    "astro": "^7.4.14",
     "typescript": "^5.8.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
   }
 }

@@ -1,7 +1,7 @@
 import { bookingServices } from "./bookingServices.js";
 import { studioServices } from "./studio.js";
 
-export const siteUrl = "https://nova-space.pp.ua";
+export const siteUrl = import.meta.env.SITE_URL ?? "https://nova-space.pp.ua";
 export const phone = "+380660097630";
 export const bookingUrl = `${siteUrl}/booking/`;
 export const mapsUrl =

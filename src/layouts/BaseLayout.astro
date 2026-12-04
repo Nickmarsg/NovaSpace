@@ -54,7 +54,20 @@ const canonicalUrl = new URL(canonicalPath ?? Astro.url.pathname, site).toString
 const imageUrl = new URL(image, site).toString();
 const socialImageAlt = imageAlt || title;
 const schemaJson = schema ? JSON.stringify(schema).replace(/</g, "\\u003c") : "";
-const shouldLoadGoogleAds = !robots.toLowerCase().includes("noindex");
+const isQaSiteTestMode = import.meta.env.PUBLIC_NOVA_SITE_TEST_MODE === "1";
+const isProductionDeployment = import.meta.env.PROD && process.env.VERCEL_ENV === "production";
+const shouldLoadGoogleAds = isProductionDeployment && !isQaSiteTestMode && !robots.toLowerCase().includes("noindex");
+const qaTestCsp = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "connect-src 'self' http://127.0.0.1:4323 ws://127.0.0.1:4323 https://abmdqbwkblijswsgidyc.supabase.co wss://abmdqbwkblijswsgidyc.supabase.co",
+  "font-src 'self' data:",
+  "img-src 'self' data: blob: https://abmdqbwkblijswsgidyc.supabase.co",
+  "object-src 'none'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "form-action 'self'"
+].join("; ");
 ---
 
 <!doctype html>
@@ -63,7 +76,8 @@ const shouldLoadGoogleAds = !robots.toLowerCase().includes("noindex");
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content={description} />
-    <meta name="robots" content={robots} />
+    <meta name="robots" content={isQaSiteTestMode ? "noindex,nofollow" : robots} />
+    {isQaSiteTestMode && <meta http-equiv="Content-Security-Policy" content={qaTestCsp} />}
     <link rel="canonical" href={canonicalUrl} />
     <link rel="alternate" hreflang="uk-UA" href={canonicalUrl} />
     <link rel="alternate" hreflang="x-default" href={canonicalUrl} />
@@ -100,9 +114,9 @@ const shouldLoadGoogleAds = !robots.toLowerCase().includes("noindex");
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={imageUrl} />
     <meta name="twitter:image:alt" content={socialImageAlt} />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Cormorant+Garamond:wght@500;600;700&display=swap" rel="stylesheet" />
+    {!isQaSiteTestMode && <link rel="preconnect" href="https://fonts.googleapis.com" />}
+    {!isQaSiteTestMode && <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />}
+    {!isQaSiteTestMode && <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Cormorant+Garamond:wght@500;600;700&display=swap" rel="stylesheet" />}
     {shouldLoadGoogleAds && <script is:inline async src="https://www.googletagmanager.com/gtag/js?id=AW-18188518715"></script>}
     {shouldLoadGoogleAds && (
       <script is:inline>
@@ -220,6 +234,14 @@ const shouldLoadGoogleAds = !robots.toLowerCase().includes("noindex");
     {schemaJson && <script is:inline type="application/ld+json" set:html={schemaJson}></script>}
   </head>
   <body>
+    {isQaSiteTestMode && (
+      <div
+        role="status"
+        style="position:fixed;z-index:2147483647;top:0;left:0;right:0;padding:7px 12px;background:#f6c344;color:#17130a;text-align:center;font:700 13px/1.3 system-ui,sans-serif;letter-spacing:.04em;box-shadow:0 2px 8px #0008"
+      >
+        NOVA SPACE — TEST · Supabase DEV
+      </div>
+    )}
     <slot />
   </body>
 </html>
